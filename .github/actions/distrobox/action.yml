@@ -1,0 +1,16 @@
+name: Install Distrobox
+description: Install Distrobox on the disposable runner
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      with:
+        repository: 89luca89/distrobox
+        ref: 3b9f0e8d3d8bd102e1636a22afffafe00777d30b
+        path: .cache/distrobox
+        persist-credentials: false
+    - shell: bash
+      run: |
+        cd .cache/distrobox
+        ./install --prefix "$HOME/.local"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"

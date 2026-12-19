@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ -n ${DISTROBOX_HOST_HOME:-} && ${CONTAINER_ID:-} == hermes && $HOME == "${HERMES_BOX_HOME:-}" ]] || {
+  echo 'Use ./manage desktop on the host.' >&2
+  exit 1
+}
+root=$HOME/.local/share/hermes-conduit
+app=$root/app
+previous=$root/previous
+profile=$HOME/.config/hermes-conduit
+desktop=$DISTROBOX_HOST_HOME/.local/share/applications/hermes-conduit.desktop
+url=http://127.0.0.1:9119
+
+recover() {
+  if [[ ! -e $app && -d $previous ]]; then mv -T "$previous" "$app"; fi
+}
+
+download() {
+  case $(uname -m) in
+    x86_64) arch=x86_64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *)
+      echo 'Conduit requires x86_64 or ARM64.' >&2
+      exit 1
+      ;;
+  esac
+  asset=$(curl -fsSL https://api.github.com/repos/kaishi00/hermes-conduit-desktop/releases/latest |
+    jq -er --arg name "Conduit-linux-$arch.AppImage" '.assets[] | select(.name == $name) | [.browser_download_url,.digest] | @tsv')
+  IFS=$'\t' read -r source digest <<<"$asset"
+  [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || {
+    echo 'Missing release checksum' >&2
+    exit 1
+  }
+  if [[ -x $app/conduit-desktop && -f $app/digest && $(<"$app/digest") == "$digest" ]]; then return; fi
+  stage=$(mktemp -d "$root/.install.XXXXXXXX")
+  trap 'recover; rm -rf -- "$stage"' EXIT
+  (
+    cd "$stage"
+    curl -fLsS --retry 3 "$source" -o Conduit.AppImage
+    echo "${digest#sha256:}  Conduit.AppImage" | sha256sum -c -
+    chmod +x Conduit.AppImage
+    ./Conduit.AppImage --appimage-extract >/dev/null
+    test -x squashfs-root/conduit-desktop
+    test -f squashfs-root/conduit-desktop.png
+    echo "$digest" >squashfs-root/digest
+  )
+  rm -rf -- "$previous"
+  if [[ -d $app ]]; then mv -T "$app" "$previous"; fi
+  mv -T "$stage/squashfs-root" "$app"
+  rm -rf -- "$previous"
+}
+
+launch() {
+  [[ -x $app/conduit-desktop ]] || {
+    echo 'Run ./manage desktop install first.' >&2
+    exit 1
+  }
+  unset ELECTRON_RUN_AS_NODE
+  export HERMES_HOME=${HERMES_HOME:-$HOME/.hermes}
+  client_home=$HERMES_HOME
+  if ! status=$(curl -fs --max-time 3 "$url/api/status"); then
+    # Conduit reads the loopback token from HERMES_HOME/webapp/session-token.
+    client_home=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/hermes-conduit.XXXXXXXX")
+    trap 'rm -rf -- "$client_home"' EXIT
+    mkdir "$client_home/webapp"
+    token_file=$client_home/webapp/session-token
+    (
+      umask 077
+      python3 -c 'import secrets; print(secrets.token_urlsafe(32))' >"$token_file"
+    )
+    HERMES_DASHBOARD_SESSION_TOKEN="file:$token_file" \
+      /usr/local/bin/hermes dashboard --host 127.0.0.1 --port 9119 --no-open --skip-build &
+    pid=$!
+    trap 'kill "$pid" 2>/dev/null || true; rm -rf -- "$client_home"' EXIT
+    status=$(curl -fs --retry 20 --retry-delay 1 --retry-connrefused --max-time 3 "$url/api/status")
+  fi
+  if ! jq -e --arg home "$HERMES_HOME" '.hermes_home == $home' <<<"$status" >/dev/null; then
+    echo "Unexpected service at $url. Check port 9119." >&2
+    exit 1
+  fi
+  mkdir -p "$profile"
+  if [[ ! -e $profile/connection.json ]] && jq -e '.auth_required == false' <<<"$status" >/dev/null; then
+    jq -n --arg url "$url" '{version:2,active:$url,hosts:[{url:$url,method:"open"}]}' >"$profile/connection.json"
+  fi
+  HERMES_HOME="$client_home" "$app/conduit-desktop" --user-data-dir="$profile"
+}
+
+case ${1:-launch} in
+  install | update)
+    recover
+    mkdir -p "$root" "${desktop%/*}"
+    sudo apt-get install -y --no-install-recommends libgtk-3-0t64 libnss3 libgbm1 libasound2t64 libsecret-1-0
+    if [[ $1 == update || ! -x $app/conduit-desktop ]]; then download; fi
+    install -m755 "$0" "$root/launch"
+    cat >"$desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Conduit (Hermes)
+Exec=env DBX_CONTAINER_MANAGER=docker distrobox enter --name hermes -- env "HERMES_BOX_HOME=$HOME" "$root/launch"
+Icon=$app/conduit-desktop.png
+StartupWMClass=dev.conduit
+Terminal=false
+Categories=Utility;
+EOF
+    echo 'Conduit installed. Run ./manage desktop launch or open Conduit (Hermes).'
+    ;;
+  launch)
+    recover
+    launch
+    ;;
+  remove)
+    rm -f -- "$desktop" "$root/launch"
+    rm -rf -- "$app" "$previous"
+    echo "Removed Conduit. Settings retained in $profile."
+    ;;
+  *) exit 2 ;;
+esac

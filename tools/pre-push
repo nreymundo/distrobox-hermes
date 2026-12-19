@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH="$PWD/.git/dev/bin:$PATH"
+updates=$(cat)
+[[ -n $updates ]] || exit 0
+tools/commits push <<<"$updates"
+while read -r _ tip _ base; do
+  [[ $tip =~ ^0+$ ]] && continue
+  range=$tip
+  if [[ ! $base =~ ^0+$ ]]; then range=$base..$tip; fi
+  gitleaks git --redact --log-opts="$range" </dev/null
+done <<<"$updates"
+make check

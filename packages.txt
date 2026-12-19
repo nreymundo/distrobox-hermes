@@ -1,0 +1,12 @@
+git-lfs gh curl wget ca-certificates gnupg
+jq yq hyperfine ripgrep fd-find fzf bat tree zip unzip p7zip-full zstd xz-utils
+file rsync openssh-client vim tmux less build-essential pkg-config cmake
+python3-venv shellcheck shfmt sqlite3 htop ncdu lsof strace psmisc
+iproute2 iputils-ping dnsutils netcat-openbsd traceroute mtr-tiny
+nmap socat tcpdump whois openssl age
+python3-dev python3-pip libssl-dev libffi-dev libsqlite3-dev
+libreadline-dev libbz2-dev liblzma-dev zlib1g-dev ninja-build patch diffutils
+moreutils parallel miller dos2unix gettext-base uuid-runtime direnv
+bash-completion locales tzdata poppler-utils pandoc
+tesseract-ocr tesseract-ocr-eng imagemagick ffmpeg libmagic1t64 libsndfile1
+xdg-utils wl-clipboard xclip dbus-user-session libnotify-bin ipcalc

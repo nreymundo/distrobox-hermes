@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ! -f /.dockerenv || ${CONTAINER_ID:-} != hermes || $HOME != "${HERMES_BOX_HOME:-}" ]]; then
+  echo 'Run ./manage sync on the host to bootstrap the Hermes Distrobox.' >&2
+  exit 1
+fi
+cd "$(dirname "$0")"
+sudo apt-get update
+# Keep archives outside Docker's cleanup hook during multi-stage dpkg operations.
+archives=$(sudo mktemp -d /var/cache/hermes-apt.XXXXXXXX)
+trap 'sudo rm -rf -- "$archives"' EXIT
+sudo chmod 755 "$archives"
+xargs -a packages.txt sudo env DEBIAN_FRONTEND=noninteractive apt-get -o "Dir::Cache::archives=$archives" install -y
+sudo install -m755 docker host-exec /usr/local/bin/
+sudo ln -sf /usr/bin/fdfind /usr/local/bin/fd
+sudo ln -sf /usr/bin/batcat /usr/local/bin/bat
+git lfs install --skip-repo
+export PATH="$HOME/.local/bin:$PATH"
+mkdir -p "$HOME/workspace" "$HOME/.local/bin"
+if ! command -v uv >/dev/null; then
+  curl -fsSL https://astral.sh/uv/install.sh | UV_NO_MODIFY_PATH=1 sh
+fi
+if [[ $(node --version 2>/dev/null) != v24.* ]]; then
+  curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+  sudo apt-get install -y nodejs
+fi
+[[ $(node --version) == v24.* ]] || {
+  echo 'Expected Node.js 24 on PATH' >&2
+  exit 1
+}
+cli="$HOME/.local/bin/hermes"
+if ! "$cli" --version 2>/dev/null; then
+  curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash -s -- --non-interactive --no-gateway-service
+  "$cli" --version
+fi
+sudo ln -sf "$cli" /usr/local/bin/hermes
+"$cli" pm install chromium

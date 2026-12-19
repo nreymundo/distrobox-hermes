@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+dest=$PWD/.git/dev/bin
+mkdir -p "$dest"
+cd "$dest"
+download() {
+  curl -fsSL --retry 3 "https://github.com/$1" -o "$2"
+  echo "$3  $2" | sha256sum -c -
+}
+download gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz leaks.tgz 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+tar -xzf leaks.tgz gitleaks
+download rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz lint.tgz 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+tar -xzf lint.tgz actionlint
+download mvdan/sh/releases/download/v3.14.1/shfmt_v3.14.1_linux_amd64 shfmt 76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf
+chmod +x shfmt
+download koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz shellcheck.tar.xz 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+tar -xJf shellcheck.tar.xz --strip-components=1 shellcheck-v0.12.0/shellcheck
+npm install --prefix .. --ignore-scripts bats@1.12.0
+ln -sf ../node_modules/.bin/bats bats
+pipx install pre-commit==4.5.1

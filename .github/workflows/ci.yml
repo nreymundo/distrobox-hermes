@@ -1,0 +1,28 @@
+name: CI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify signed history and commit messages
+        env:
+          SIGNERS: ${{ vars.SSH_ALLOWED_SIGNERS }}
+        run: |
+          test -n "$SIGNERS"
+          printf '%s\n' "$SIGNERS" > "$RUNNER_TEMP/allowed_signers"
+          git config gpg.ssh.allowedSignersFile "$RUNNER_TEMP/allowed_signers"
+          git rev-list HEAD | while read -r oid; do tools/commits verify "$oid"; done
+      - run: tools/ci-deps
+      - run: make check
+      - run: .git/dev/bin/gitleaks git --redact --log-opts=HEAD

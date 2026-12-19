@@ -1,0 +1,10 @@
+#!/bin/sh
+# Distrobox may enter through the host-root mount, absent on the host itself.
+case "$PWD" in
+  /run/host | /run/host/*)
+    dir=${PWD#/run/host}
+    cd / || exit 1
+    exec distrobox-host-exec sh -c 'cd "$1" || exit 1; shift; exec "$@"' sh "${dir:-/}" "$@"
+    ;;
+esac
+exec distrobox-host-exec "$@"

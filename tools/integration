@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${DISPOSABLE_VM:-} != yes || -e $HOME/Distrobox/hermes || -e $HOME/.local/bin/hermes ]]; then
+  echo 'Only run on a clean disposable VM with DISPOSABLE_VM=yes.' >&2
+  exit 1
+fi
+export HERMES_BOX_HOME=$HOME/Distrobox/hermes
+containers=$(docker ps -a --format '{{.Names}}')
+if grep -qx hermes <<<"$containers"; then exit 1; fi
+./manage plan
+./manage create
+./manage check --hello-world
+config=$HERMES_BOX_HOME/.hermes/config.yaml
+digest=$(sha256sum "$config")
+for operation in sync rebuild; do
+  ./manage "$operation"
+  ./manage check
+  sha256sum -c <<<"$digest"
+done

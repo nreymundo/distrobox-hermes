@@ -1,0 +1,3 @@
+#!/bin/sh
+export DBX_CONTAINER_MANAGER=docker
+exec distrobox enter --name hermes -- /usr/local/bin/hermes "$@"

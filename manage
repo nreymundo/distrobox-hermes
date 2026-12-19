@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export DBX_CONTAINER_MANAGER=docker
+export HERMES_BOX_HOME="${HERMES_BOX_HOME:-$HOME/Distrobox/hermes}"
+if [[ $HERMES_BOX_HOME != /* ]] || ! HERMES_BOX_HOME=$(realpath -m -- "$HERMES_BOX_HOME") ||
+  [[ $HERMES_BOX_HOME == / || $HERMES_BOX_HOME == "$(realpath -m -- "$HOME")" || $HERMES_BOX_HOME/ == "$(pwd -P)/"* ]]; then
+  echo 'HERMES_BOX_HOME must be an absolute path to a separate container home.' >&2
+  exit 2
+fi
+box() { distrobox enter --name hermes -- "$@"; }
+box_script() { box env "HERMES_BOX_HOME=$HERMES_BOX_HOME" bash "$@"; }
+set_default() { box /usr/local/bin/hermes config set "$@"; }
+
+configure_local() {
+  local url=${INFERENCE_URL:-http://127.0.0.1:8080/v1}
+  url=${url%/}
+  set_default model.base_url "$url"
+  set_default model.default "${INFERENCE_MODEL:-qwen4}"
+  set_default model.provider custom
+  set_default auxiliary.vision.provider main
+
+  # Idleforge accepts WAV uploads only. Hermes provides a private output directory per call.
+  local command endpoint provider
+  printf -v endpoint %q "$url/audio/transcriptions"
+  command='ffmpeg -nostdin -loglevel error -i {input_path} -ar 16000 -ac 1 {output_dir}/audio.wav'
+  command+=" && curl -fsS --form-string model={model} -F file=@{output_dir}/audio.wav $endpoint -o {output_dir}/response.json"
+  command+=' && jq -er .text {output_dir}/response.json > {output_path}'
+  provider=$(box jq -cn --arg command "$command" --arg model "${STT_MODEL:-whisper-turbo}" \
+    --arg type command --arg format txt "\$ARGS.named")
+  set_default --force stt.providers.idleforge "$provider"
+  set_default stt.provider idleforge
+
+  # The OpenAI clients require a nonempty key even for a keyless local proxy.
+  set_default tts.openai.base_url "$url"
+  set_default tts.openai.api_key local
+  set_default tts.openai.model "${TTS_MODEL:-kokoro}"
+  set_default tts.openai.voice "${TTS_VOICE:-af_heart}"
+  set_default tts.provider openai
+  set_default HERMES_LOCAL_IMAGE_KEY local
+  set_default image_gen.openai.key_env HERMES_LOCAL_IMAGE_KEY
+  set_default image_gen.openai.base_url "$url"
+  set_default image_gen.openai.model "${IMAGE_MODEL:-general-generation}"
+  set_default image_gen.provider openai
+}
+
+usage() {
+  echo 'Usage: ./manage plan|create|sync|rebuild|shell|update'
+  echo '       ./manage check [--hello-world]'
+  echo '       ./manage desktop install|launch|update|remove'
+  echo 'First setup: INFERENCE_URL, INFERENCE_MODEL, STT_MODEL, TTS_MODEL, TTS_VOICE, IMAGE_MODEL'
+}
+
+invalid() {
+  usage >&2
+  exit 2
+}
+
+if [[ ${1:-} == desktop ]]; then
+  [[ $# == 2 && $2 =~ ^(install|update|launch|remove)$ ]] || invalid
+  box_script "$PWD/conduit" "$2"
+  exit
+fi
+[[ $# -le 1 || ($# == 2 && $1 == check && $2 == --hello-world) ]] || invalid
+
+check_launcher() {
+  if [[ ! -e $dest && ! -L $dest ]]; then return; fi
+  if [[ -f $dest ]] && { cmp -s hermes "$dest" || cmp -s <(sed '/^export DBX_CONTAINER_MANAGER=docker$/d' hermes) "$dest"; }; then return; fi
+  echo "Refusing to overwrite $dest" >&2
+  exit 1
+}
+
+case ${1:-help} in
+  help | -h | --help) usage ;;
+  plan) distrobox assemble create --file hermes.ini --dry-run ;;
+  create | rebuild | sync)
+    dest="$HOME/.local/bin/hermes"
+    check_launcher
+    mkdir -p "$HERMES_BOX_HOME" "$HOME/.local/bin"
+    pending=$HERMES_BOX_HOME/.hermes-config-pending
+    if [[ ! -f $HERMES_BOX_HOME/.hermes/config.yaml ]]; then touch "$pending"; fi
+    case $1 in
+      create) distrobox assemble create --file hermes.ini ;;
+      rebuild) distrobox assemble create --file hermes.ini --replace ;;
+    esac
+    box_script "$PWD/bootstrap"
+    if [[ -f $pending ]]; then
+      configure_local
+      rm -- "$pending"
+    fi
+    if [[ -x $HERMES_BOX_HOME/.local/share/hermes-conduit/launch ]]; then
+      box_script "$PWD/conduit" install
+    fi
+    if [[ -L $dest && $dest -ef hermes ]]; then exit 0; fi
+    check_launcher
+    ln -sfnT "$PWD/hermes" "$dest"
+    ;;
+  shell) distrobox enter --name hermes ;;
+  update) box /usr/local/bin/hermes update ;;
+  check)
+    box /usr/local/bin/hermes --version
+    box bash -ec '
+      export PATH="$HOME/.local/bin:$PATH"
+      [[ $HOME == "$1" ]] || { echo "Unexpected home: $HOME (expected $1)" >&2; exit 1; }
+      [[ -r $2 && -w $2 ]] || { echo "Cannot access $2" >&2; exit 1; }
+      uv --version
+      [[ $(node --version) == v24.* ]] || { echo "Expected Node.js 24" >&2; exit 1; }
+      for chrome in "$HOME"/.hermes/tools/chromium-*/chrome-linux*/chrome; do
+        if [[ -x $chrome ]]; then exec "$chrome" --version; fi
+      done
+      echo "Chromium missing" >&2
+      exit 1
+    ' bash "$HERMES_BOX_HOME" "$PWD"
+    [[ $(box host-exec pwd) == "$PWD" ]] || {
+      echo 'Host directory mismatch' >&2
+      exit 1
+    }
+    box ping -c1 127.0.0.1
+    id=$(docker info --format '{{.ID}}')
+    [[ -n $id && $id == "$(box docker info --format '{{.ID}}')" ]]
+    if [[ ${2:-} == --hello-world ]]; then box docker run --rm hello-world; fi
+    if [[ -n ${INFERENCE_URL:-} ]]; then box curl -fsS "${INFERENCE_URL%/}/models"; fi
+    ;;
+  *) invalid ;;
+esac

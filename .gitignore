@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.hermes/
+.hermes-config-pending
+session-token
+.audit/
+.cache/
+*.log
+*.swp
+*~
