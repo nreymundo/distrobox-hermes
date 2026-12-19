@@ -2,6 +2,8 @@
 set -euo pipefail
 ./manage plan
 docker run --rm -i ubuntu:24.04 bash -ec 'apt-get update -qq && xargs apt-get install -s' <packages.txt
-curl -fsSL https://api.github.com/repos/kaishi00/hermes-conduit-desktop/releases/latest |
+headers=()
+if [[ -n ${GH_TOKEN:-} ]]; then headers=(-H "Authorization: Bearer $GH_TOKEN"); fi
+curl -fsS "${headers[@]}" https://api.github.com/repos/kaishi00/hermes-conduit-desktop/releases/latest |
   jq -e '[.assets[] | select(.digest // "" | test("^sha256:[0-9a-f]{64}$")) | .name] |
     contains(["Conduit-linux-x86_64.AppImage", "Conduit-linux-arm64.AppImage"])'
