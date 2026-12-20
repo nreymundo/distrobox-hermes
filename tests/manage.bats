@@ -35,7 +35,7 @@ EOF
 }
 
 @test "invalid commands and extra arguments return usage errors" {
-  for args in unknown 'sync extra' 'check --bad' desktop 'desktop bad' 'desktop install extra'; do
+  for args in unknown 'sync extra' 'check --bad' desktop 'desktop bad' 'desktop install extra' 'configure extra'; do
     read -ra argv <<<"$args"
     run "$manage" "${argv[@]}"
     [ "$status" -eq 2 ]
@@ -63,6 +63,9 @@ EOF
   INFERENCE_MODEL=chosen "$manage" sync
   grep -F 'config set model.default chosen' "$LOG"
   grep -F 'config set image_gen.provider openai' "$LOG"
+  grep -F 'config set memory.provider qdrant-memory' "$LOG"
+  grep -F 'model_aliases.long' "$LOG"
+  [ -f "$HERMES_BOX_HOME/.hermes/qdrant-memory.json" ]
   [ "$launcher" -ef "$BATS_TEST_DIRNAME/../hermes" ]
   : >"$LOG"
   "$manage" sync
@@ -81,4 +84,13 @@ EOF
   run grep 'config set' "$LOG"
   [ "$status" -eq 1 ]
   [ "$(cat "$HERMES_BOX_HOME/.hermes/config.yaml")" = custom ]
+}
+
+@test "configure reapplies the local setup without duplicating the embedding key" {
+  mkdir -p "$HERMES_BOX_HOME/.hermes"
+  "$manage" configure
+  "$manage" configure
+  grep -F 'config set model.default qwen4' "$LOG"
+  grep -F 'config set memory.provider qdrant-memory' "$LOG"
+  [ "$(grep -c '^EMBEDDING_API_KEY=local$' "$HERMES_BOX_HOME/.hermes/.env")" = 1 ]
 }

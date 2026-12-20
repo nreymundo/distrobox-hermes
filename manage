@@ -18,6 +18,13 @@ configure_local() {
   set_default model.base_url "$url"
   set_default model.default "${INFERENCE_MODEL:-qwen4}"
   set_default model.provider custom
+  # Local models are absent from the models.dev catalog, so `/model` only reaches them through aliases.
+  local entry json
+  for entry in long:qwen4-long ds:deepseek41 mistral:mistral5 muse:muse15; do
+    json=$(box jq -cn --arg model "${entry#*:}" --arg base_url "$url" \
+      "{model: \$model, provider: \"custom\", base_url: \$base_url}")
+    set_default --force "model_aliases.${entry%%:*}" "$json"
+  done
   set_default auxiliary.vision.provider main
 
   # Idleforge accepts WAV uploads only. Hermes provides a private output directory per call.
@@ -42,13 +49,33 @@ configure_local() {
   set_default image_gen.openai.base_url "$url"
   set_default image_gen.openai.model "${IMAGE_MODEL:-general-generation}"
   set_default image_gen.provider openai
+
+  set_default memory.provider qdrant-memory
+  # Extraction inherits the session model: no second model to load or swap.
+  # The embedding model and dimensions must change together.
+  mkdir -p "$HERMES_BOX_HOME/.hermes"
+  box jq -cn --arg model "${MEMORY_EMBED_MODEL:-embed}" --arg base_url "$url" \
+    --argjson dimensions "${MEMORY_EMBED_DIM:-384}" \
+    "{schema_version: 1, qdrant: {mode: \"embedded\"}, llm: {mode: \"inherit\"},
+      embedding: {mode: \"plugin\", provider: \"openai-compatible\", model: \$model, base_url: \$base_url,
+        dimensions: \$dimensions, distance: \"Cosine\", api_key_env: \"EMBEDDING_API_KEY\"}}" \
+    >"$HERMES_BOX_HOME/.hermes/qdrant-memory.json"
+  chmod 600 "$HERMES_BOX_HOME/.hermes/qdrant-memory.json"
+  # The plugin reads its key from this env name; `local` is the same dummy key the keyless local proxy needs.
+  if ! grep -q '^EMBEDDING_API_KEY=' "$HERMES_BOX_HOME/.hermes/.env" 2>/dev/null; then
+    echo 'EMBEDDING_API_KEY=local' >>"$HERMES_BOX_HOME/.hermes/.env"
+  fi
+  # The 30s default is tight for a leased-model router.
+  set_default --force auxiliary.qdrant_memory_extraction.timeout 120
+  # Init probes the embedding endpoint, so the local server must be up; `./manage configure` re-runs it.
+  box /usr/local/bin/hermes qdrant-memory init --existing use
 }
 
 usage() {
-  echo 'Usage: ./manage plan|create|sync|rebuild|shell|update'
+  echo 'Usage: ./manage plan|create|sync|configure|rebuild|shell|update'
   echo '       ./manage check [--hello-world]'
   echo '       ./manage desktop install|launch|update|remove'
-  echo 'First setup: INFERENCE_URL, INFERENCE_MODEL, STT_MODEL, TTS_MODEL, TTS_VOICE, IMAGE_MODEL'
+  echo 'First setup: INFERENCE_URL, INFERENCE_MODEL, STT_MODEL, TTS_MODEL, TTS_VOICE, IMAGE_MODEL, MEMORY_EMBED_MODEL, MEMORY_EMBED_DIM'
 }
 
 invalid() {
@@ -95,6 +122,7 @@ case ${1:-help} in
     check_launcher
     ln -sfnT "$PWD/hermes" "$dest"
     ;;
+  configure) configure_local ;;
   shell) distrobox enter --name hermes ;;
   update) box /usr/local/bin/hermes update ;;
   check)
