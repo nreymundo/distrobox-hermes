@@ -36,7 +36,8 @@ fi
 sudo ln -sf "$cli" /usr/local/bin/hermes
 "$cli" pm install chromium
 # qdrant-memory memory provider; qdrant-client is a plugin dependency, installed on enable.
-if ! "$cli" plugins list --plain 2>/dev/null | grep qdrant-memory >/dev/null; then
+# `--plain` prints `<status> <source> <version> <name>`, so the name ends the line.
+if ! "$cli" plugins list --plain 2>/dev/null | grep -E '[[:space:]]qdrant-memory[[:space:]]*$' >/dev/null; then
   "$cli" plugins install --no-enable qdrant-memory
 fi
 "$cli" plugins enable qdrant-memory

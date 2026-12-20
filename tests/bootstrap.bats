@@ -14,6 +14,7 @@ case ${0##*/} in
   node) echo "${NODE_VERSION:-v24.0}" ;;
   git) exit "${GIT_STATUS:-0}" ;;
   sudo) if [[ $1 == mktemp ]]; then echo /mock/cache; fi ;;
+  hermes) if [[ $1 == plugins && $2 == list ]]; then echo "${PLUGINS_LIST:-}"; fi ;;
 esac
 EOF
   chmod +x "$BATS_TEST_TMPDIR/mock"
@@ -53,4 +54,18 @@ EOF
   run env NODE_VERSION=v18.0 bash "$bootstrap"
   [ "$status" -eq 1 ]
   [[ $output == *'Expected Node.js 24'* ]]
+}
+
+@test "enables a listed qdrant-memory plugin without installing it" {
+  PLUGINS_LIST='enabled          catalog:community@62cf418f 0.7.3    qdrant-memory' bash "$bootstrap"
+  grep -Fx 'hermes plugins enable qdrant-memory' "$LOG"
+  run grep '^hermes plugins install' "$LOG"
+  [ "$status" -eq 1 ]
+}
+
+@test "installs a missing qdrant-memory plugin even when another name contains it" {
+  PLUGINS_LIST=$'enabled          bundled  1.0.0    browser-browser-use\nenabled          user     0.1.0    qdrant-memory-extra' \
+    bash "$bootstrap"
+  grep -Fx 'hermes plugins install --no-enable qdrant-memory' "$LOG"
+  grep -Fx 'hermes plugins enable qdrant-memory' "$LOG"
 }

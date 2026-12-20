@@ -50,20 +50,37 @@ configure_local() {
   set_default image_gen.openai.model "${IMAGE_MODEL:-general-generation}"
   set_default image_gen.provider openai
 
+  # Validate before mutating: a malformed dimension must leave the memory wiring untouched.
+  local dimensions=${MEMORY_EMBED_DIM:-384}
+  if [[ ! $dimensions =~ ^[1-9][0-9]*$ ]]; then
+    echo "MEMORY_EMBED_DIM must be a positive integer, got '$dimensions'" >&2
+    exit 2
+  fi
   set_default memory.provider qdrant-memory
   # Extraction inherits the session model: no second model to load or swap.
   # The embedding model and dimensions must change together.
   mkdir -p "$HERMES_BOX_HOME/.hermes"
-  box jq -cn --arg model "${MEMORY_EMBED_MODEL:-embed}" --arg base_url "$url" \
-    --argjson dimensions "${MEMORY_EMBED_DIM:-384}" \
-    "{schema_version: 1, qdrant: {mode: \"embedded\"}, llm: {mode: \"inherit\"},
-      embedding: {mode: \"plugin\", provider: \"openai-compatible\", model: \$model, base_url: \$base_url,
-        dimensions: \$dimensions, distance: \"Cosine\", api_key_env: \"EMBEDDING_API_KEY\"}}" \
-    >"$HERMES_BOX_HOME/.hermes/qdrant-memory.json"
-  chmod 600 "$HERMES_BOX_HOME/.hermes/qdrant-memory.json"
+  # Generate into a private temp file and rename it into place, so a failed or interrupted
+  # generation never truncates a working config. The subshell keeps the trap and its path local.
+  (
+    tmp=$(mktemp "${HERMES_BOX_HOME:?}/.hermes/.qdrant-memory.XXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    box jq -cn --arg model "${MEMORY_EMBED_MODEL:-embed}" --arg base_url "$url" \
+      --argjson dimensions "$dimensions" \
+      "{schema_version: 1, qdrant: {mode: \"embedded\"}, llm: {mode: \"inherit\"},
+        embedding: {mode: \"plugin\", provider: \"openai-compatible\", model: \$model, base_url: \$base_url,
+          dimensions: \$dimensions, distance: \"Cosine\", api_key_env: \"EMBEDDING_API_KEY\"}}" >"$tmp"
+    chmod 600 "$tmp"
+    mv -- "$tmp" "$HERMES_BOX_HOME/.hermes/qdrant-memory.json"
+    trap - EXIT
+  )
   # The plugin reads its key from this env name; `local` is the same dummy key the keyless local proxy needs.
-  if ! grep -q '^EMBEDDING_API_KEY=' "$HERMES_BOX_HOME/.hermes/.env" 2>/dev/null; then
-    echo 'EMBEDDING_API_KEY=local' >>"$HERMES_BOX_HOME/.hermes/.env"
+  local env=$HERMES_BOX_HOME/.hermes/.env
+  if ! grep -Eq '^(export[[:space:]]+)?EMBEDDING_API_KEY=' "$env" 2>/dev/null; then
+    # A fresh file is private whatever the umask, and the key never glues onto an unterminated last line.
+    if [[ ! -e $env ]]; then install -m 600 /dev/null "$env"; fi
+    if [[ -n $(tail -c1 "$env") ]]; then echo >>"$env"; fi
+    echo 'EMBEDDING_API_KEY=local' >>"$env"
   fi
   # The 30s default is tight for a leased-model router.
   set_default --force auxiliary.qdrant_memory_extraction.timeout 120

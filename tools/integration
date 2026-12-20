@@ -7,6 +7,19 @@ fi
 export HERMES_BOX_HOME=$HOME/Distrobox/hermes
 containers=$(docker ps -a --format '{{.Names}}')
 if grep -qx hermes <<<"$containers"; then exit 1; fi
+# ./manage create probes the embedding endpoint, so stand in for the inference server.
+fixture_log=$(mktemp)
+python3 tests/embedding-fixture.py >"$fixture_log" &
+fixture=$!
+trap 'kill "$fixture" 2>/dev/null; rm -f -- "$fixture_log"' EXIT
+until INFERENCE_URL=$(grep -m1 '^http://' "$fixture_log"); do
+  kill -0 "$fixture" 2>/dev/null || {
+    cat "$fixture_log" >&2
+    exit 1
+  }
+  sleep 0.1
+done
+export INFERENCE_URL
 ./manage plan
 ./manage create
 ./manage check --hello-world

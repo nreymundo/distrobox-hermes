@@ -13,6 +13,9 @@ case $* in
     touch "$HERMES_BOX_HOME/.hermes/config.yaml"
     exit "${BOOT_STATUS:-0}" ;;
   *'config set model.default '*) exit "${SET_STATUS:-0}" ;;
+  *'qdrant-memory init'*) exit "${INIT_STATUS:-0}" ;;
+  *'--argjson dimensions '*) [[ -z ${JQ_STATUS:-} ]] || exit "$JQ_STATUS"; shift 4; exec "$@" ;;
+  'enter --name hermes -- jq '*) shift 4; exec "$@" ;;
 esac
 EOF
   chmod +x "$BATS_TEST_TMPDIR/distrobox"
@@ -64,8 +67,13 @@ EOF
   grep -F 'config set model.default chosen' "$LOG"
   grep -F 'config set image_gen.provider openai' "$LOG"
   grep -F 'config set memory.provider qdrant-memory' "$LOG"
-  grep -F 'model_aliases.long' "$LOG"
-  [ -f "$HERMES_BOX_HOME/.hermes/qdrant-memory.json" ]
+  local entry json
+  for entry in long:qwen4-long ds:deepseek41 mistral:mistral5 muse:muse15; do
+    json="{\"model\":\"${entry#*:}\",\"provider\":\"custom\",\"base_url\":\"http://127.0.0.1:8080/v1\"}"
+    grep -F "config set --force model_aliases.${entry%%:*} $json" "$LOG"
+  done
+  jq -e '.llm.mode == "inherit" and .embedding.provider == "openai-compatible" and .embedding.model == "embed" and .embedding.dimensions == 384 and .qdrant.mode == "embedded" and .schema_version == 1' \
+    "$HERMES_BOX_HOME/.hermes/qdrant-memory.json"
   [ "$launcher" -ef "$BATS_TEST_DIRNAME/../hermes" ]
   : >"$LOG"
   "$manage" sync
@@ -93,4 +101,55 @@ EOF
   grep -F 'config set model.default qwen4' "$LOG"
   grep -F 'config set memory.provider qdrant-memory' "$LOG"
   [ "$(grep -c '^EMBEDDING_API_KEY=local$' "$HERMES_BOX_HOME/.hermes/.env")" = 1 ]
+  [ "$(stat -c %a "$HERMES_BOX_HOME/.hermes/.env")" = 600 ]
+}
+
+@test "configure rejects a malformed embedding dimension before touching the memory wiring" {
+  mkdir -p "$HERMES_BOX_HOME/.hermes"
+  MEMORY_EMBED_DIM=512 "$manage" configure
+  cp "$HERMES_BOX_HOME/.hermes/qdrant-memory.json" "$BATS_TEST_TMPDIR/previous.json"
+  : >"$LOG"
+  run env MEMORY_EMBED_DIM=oops "$manage" configure
+  [ "$status" -eq 2 ]
+  [[ $output == *'MEMORY_EMBED_DIM must be a positive integer'* ]]
+  cmp "$BATS_TEST_TMPDIR/previous.json" "$HERMES_BOX_HOME/.hermes/qdrant-memory.json"
+  run grep -e 'config set memory.provider' -e 'qdrant-memory init' "$LOG"
+  [ "$status" -eq 1 ]
+}
+
+@test "configure keeps the previous memory config when generating the new one fails" {
+  mkdir -p "$HERMES_BOX_HOME/.hermes"
+  "$manage" configure
+  cp "$HERMES_BOX_HOME/.hermes/qdrant-memory.json" "$BATS_TEST_TMPDIR/previous.json"
+  run env JQ_STATUS=9 "$manage" configure
+  [ "$status" -eq 9 ]
+  cmp "$BATS_TEST_TMPDIR/previous.json" "$HERMES_BOX_HOME/.hermes/qdrant-memory.json"
+  [[ $(ls -A "$HERMES_BOX_HOME/.hermes") != *'.qdrant-memory.'* ]]
+}
+
+@test "sync finishes a setup whose memory init failed and clears the pending marker" {
+  pending=$HERMES_BOX_HOME/.hermes-config-pending
+  run env INIT_STATUS=3 "$manage" sync
+  [ "$status" -eq 3 ]
+  [ -f "$pending" ]
+  "$manage" sync
+  [ ! -e "$pending" ]
+}
+
+@test "configure keeps a user-set embedding key and an unterminated last line" {
+  mkdir -p "$HERMES_BOX_HOME/.hermes"
+  key=user-set
+  printf 'export %s=%s\nOTHER_SETTING=keep' EMBEDDING_API_KEY "$key" >"$HERMES_BOX_HOME/.hermes/.env"
+  "$manage" configure
+  [ "$(grep -c 'EMBEDDING_API_KEY=' "$HERMES_BOX_HOME/.hermes/.env")" = 1 ]
+  grep -Fx "export EMBEDDING_API_KEY=$key" "$HERMES_BOX_HOME/.hermes/.env"
+  [ "$(tail -n1 "$HERMES_BOX_HOME/.hermes/.env")" = OTHER_SETTING=keep ]
+}
+
+@test "configure starts the embedding key on its own line after an unterminated last line" {
+  mkdir -p "$HERMES_BOX_HOME/.hermes"
+  printf 'OTHER_SETTING=keep' >"$HERMES_BOX_HOME/.hermes/.env"
+  "$manage" configure
+  grep -Fx 'OTHER_SETTING=keep' "$HERMES_BOX_HOME/.hermes/.env"
+  grep -Fx 'EMBEDDING_API_KEY=local' "$HERMES_BOX_HOME/.hermes/.env"
 }
